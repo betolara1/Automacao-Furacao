@@ -2,11 +2,13 @@ package dobradicas.ui;
 
 import dobradicas.model.ArquivoScx;
 import dobradicas.model.Painel;
+import dobradicas.model.PosicaoFuracao;
 import dobradicas.service.CalculadoraDobradica;
 import dobradicas.service.ScxService;
 
 import javax.swing.BorderFactory;
 import javax.swing.JButton;
+import javax.swing.JComboBox;
 import javax.swing.JComponent;
 import javax.swing.JFrame;
 import javax.swing.JLabel;
@@ -60,6 +62,7 @@ public class TelaPrincipal extends JFrame {
     private final JButton btnRemover = new JButton("Remover selecionado");
     private final JButton btnLimpar = new JButton("Limpar lista");
     private final JButton btnAtualizar = new JButton("Atualizar desenho");
+    private final JComboBox<PosicaoFuracao> cmbPosicao = new JComboBox<>(PosicaoFuracao.values());
 
     public TelaPrincipal() {
         super("Automatizar Dobradiças");
@@ -97,6 +100,10 @@ public class TelaPrincipal extends JFrame {
         painelBotoes.add(btnAbrir);
         painelBotoes.add(btnRemover);
         painelBotoes.add(btnLimpar);
+        painelBotoes.add(new JLabel("Furação:"));
+        cmbPosicao.setSelectedItem(PosicaoFuracao.BAIXO);
+        cmbPosicao.setToolTipText("Lado da peça onde a furação da dobradiça vai sair");
+        painelBotoes.add(cmbPosicao);
         painelBotoes.add(btnAtualizar);
 
         btnAtualizar.setFont(btnAtualizar.getFont().deriveFont(Font.BOLD));
@@ -237,8 +244,10 @@ public class TelaPrincipal extends JFrame {
             return;
         }
 
+        PosicaoFuracao posicao = (PosicaoFuracao) cmbPosicao.getSelectedItem();
         int resposta = JOptionPane.showConfirmDialog(this,
                 "Atualizar as dobradiças de " + arquivos.size() + " arquivo(s)?\n"
+                        + "Furação: " + posicao.toString().toUpperCase() + "\n"
                         + "O arquivo original será sobrescrito (uma cópia vai para a pasta \"backup\").",
                 "Confirmar", JOptionPane.YES_NO_OPTION, JOptionPane.QUESTION_MESSAGE);
         if (resposta != JOptionPane.YES_OPTION) {
@@ -256,7 +265,7 @@ public class TelaPrincipal extends JFrame {
                 for (ArquivoScx arquivo : paraProcessar) {
                     publish("Atualizando " + arquivo.getNome() + "...");
                     try {
-                        List<String> resumo = scxService.atualizar(arquivo);
+                        List<String> resumo = scxService.atualizar(arquivo, posicao);
                         for (String linha : resumo) {
                             publish("   " + linha);
                         }
@@ -382,6 +391,7 @@ public class TelaPrincipal extends JFrame {
         btnRemover.setEnabled(!processando);
         btnLimpar.setEnabled(!processando);
         btnAtualizar.setEnabled(!processando);
+        cmbPosicao.setEnabled(!processando);
         if (!processando) {
             atualizarBotoes();
         }

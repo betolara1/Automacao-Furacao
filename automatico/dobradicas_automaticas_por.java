@@ -36,8 +36,9 @@ import org.xml.sax.helpers.DefaultHandler;
  *  - LARGURA_TOTAL = Length da peça (eixo X)
  *  - até 900 = 2 | >900 até 1600 = 3 | >1600 até 2200 = 4 | >2200 = 5
  *  - 1ª em 100, última em LARGURA_TOTAL - 100, as do meio divididas igualmente
- *  - caneco Ø35 prof. 12 em Y = Width - 22
- *  - 2 furos Ø5.1 prof. 0.25 em X - 24 e X + 24, Y = Width - 28
+ *  - sempre na parte de CIMA da peça (como aparece no programa da máquina):
+ *  - caneco Ø35 prof. 12 em Y = 22
+ *  - 2 furos Ø5.1 prof. 0.25 em X - 24 e X + 24, Y = 28
  *
  * Como rodar (Java 21):
  *     java dobradicas_automaticas_por.java
@@ -75,7 +76,9 @@ public class dobradicas_automaticas_por {
     private static final double PROFUNDIDADE_CANECO = 12.0;
     private static final double DIAMETRO_FURO_FIXACAO = 5.1;
     private static final double PROFUNDIDADE_FURO_FIXACAO = 0.25;
+    /** Y do centro do caneco (distância da borda Y = 0 do arquivo). */
     private static final double RECUO_Y_CANECO = 22.0;
+    /** Y dos furos de fixação (6 mm mais para dentro da peça que o caneco). */
     private static final double RECUO_Y_FIXACAO = 28.0;
     private static final double AFASTAMENTO_X_FIXACAO = 24.0;
     private static final String FACE = "5";
@@ -304,8 +307,10 @@ public class dobradicas_automaticas_por {
     }
 
     private static String gerarLinhasDobradicas(List<Double> posicoes, double larguraPeca, String recuo, String quebra) {
-        double yCaneco = larguraPeca - RECUO_Y_CANECO;
-        double yFixacao = larguraPeca - RECUO_Y_FIXACAO;
+        // Sempre na parte de CIMA da peça como aparece no programa da máquina,
+        // que no arquivo é perto do Y = 0 (o desenho é mostrado espelhado).
+        double yCaneco = RECUO_Y_CANECO;
+        double yFixacao = RECUO_Y_FIXACAO;
 
         StringBuilder sb = new StringBuilder();
         for (double x : posicoes) {
@@ -328,13 +333,13 @@ public class dobradicas_automaticas_por {
 
     // ======================= IDENTIFICAÇÃO DOS FUROS =======================
 
-    /** Furo vertical (Type 2) na face 5 com medida de caneco (Ø35/12) ou de fixação (Ø5.1/0.25). */
+    /** Furo vertical (Type 2) na face 5: caneco Ø35 (qualquer profundidade) ou fixação Ø5.1/0.25. */
     private static boolean isFuroDobradica(Map<String, String> attr) {
         if (!"2".equals(attr.get("Type")) || !FACE.equals(attr.get("Face"))) {
             return false;
         }
-        boolean caneco = mesmoValor(attr.get("Diameter"), DIAMETRO_CANECO)
-                && mesmoValor(attr.get("Depth"), PROFUNDIDADE_CANECO);
+        // caneco: qualquer profundidade (tem desenho com 11.5 em vez de 12, principalmente em cima)
+        boolean caneco = mesmoValor(attr.get("Diameter"), DIAMETRO_CANECO);
         boolean fixacao = mesmoValor(attr.get("Diameter"), DIAMETRO_FURO_FIXACAO)
                 && mesmoValor(attr.get("Depth"), PROFUNDIDADE_FURO_FIXACAO);
         return caneco || fixacao;

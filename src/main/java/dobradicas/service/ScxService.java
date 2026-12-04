@@ -2,6 +2,7 @@ package dobradicas.service;
 
 import dobradicas.model.ArquivoScx;
 import dobradicas.model.Painel;
+import dobradicas.model.PosicaoFuracao;
 import org.xml.sax.InputSource;
 
 import javax.xml.XMLConstants;
@@ -37,12 +38,23 @@ public class ScxService {
     private static final double DIAMETRO_FURO_FIXACAO = 5.1;
     private static final double PROFUNDIDADE_FURO_FIXACAO = 0.25;
 
-    /** Distância do centro do caneco (35mm) até a borda de baixo do desenho (Y = Width - 22). */
+    /** Distância do centro do caneco (35mm) até a borda escolhida (baixo: Y = Width - 22 | cima: Y = 22). */
     private static final double RECUO_Y_CANECO = 22.0;
-    /** Distância dos furos de fixação até a borda de baixo do desenho (Y = Width - 28). */
+    /** Distância dos furos de fixação até a borda escolhida (baixo: Y = Width - 28 | cima: Y = 28). */
     private static final double RECUO_Y_FIXACAO = 28.0;
     /** Distância no X entre o caneco e cada furo de fixação. */
     private static final double AFASTAMENTO_X_FIXACAO = 24.0;
+
+    /**
+     * Zona retangular em volta do centro de cada caneco novo (junto à borda da peça).
+     * Qualquer furo vertical (Type 2) na face 5 que já exista dentro dela é removido,
+     * porque ficaria em conflito com a dobradiça. Furos fora dessa zona
+     * (ex.: pontos do meio da peça) não são tocados.
+     *   ZONA_X: distância máxima no X para cada lado do caneco
+     *   ZONA_Y: distância máxima no Y em relação ao caneco
+     */
+    private static final double ZONA_X = 50.0;
+    private static final double ZONA_Y = 20.0;
 
     private static final String FACE = "5";
     private static final String PASTA_BACKUP = "backup";
@@ -122,7 +134,7 @@ public class ScxService {
      *
      * @return resumo do que foi feito em cada peça (para mostrar no log)
      */
-    public List<String> atualizar(ArquivoScx arquivo) throws IOException {
+    public List<String> atualizar(ArquivoScx arquivo, PosicaoFuracao posicao) throws IOException {
         Path caminho = arquivo.getCaminho();
         ConteudoArquivo conteudo = lerConteudo(caminho);
 
@@ -131,7 +143,7 @@ public class ScxService {
         StringBuilder novoTexto = new StringBuilder();
 
         while (blocos.find()) {
-            String blocoAtualizado = processarPainel(blocos.group(), conteudo.quebraLinha, resumo);
+            String blocoAtualizado = processarPainel(blocos.group(), conteudo.quebraLinha, posicao, resumo);
             blocos.appendReplacement(novoTexto, Matcher.quoteReplacement(blocoAtualizado));
         }
         blocos.appendTail(novoTexto);
@@ -146,7 +158,8 @@ public class ScxService {
         return resumo;
     }
 
-    private String processarPainel(String bloco, String quebraLinha, List<String> resumo) throws IOException {
+    private String processarPainel(String bloco, String quebraLinha, PosicaoFuracao posicao,
+                                   List<String> resumo) throws IOException {
         Map<String, String> atributosPainel = lerAtributosDoPainel(bloco);
         String id = atributosPainel.getOrDefault("ID", "(sem ID)");
         double comprimento = lerNumero(atributosPainel, "Length", id);
@@ -159,26 +172,33 @@ public class ScxService {
             throw new IOException("Peça " + id + ": " + e.getMessage());
         }
 
-        // 1) remove as furações de dobradiça que já existem
+        // 1) Remove SÓ os furos que estão dentro da zona de cada dobradiça nova
+        //    (círculo de RAIO_ZONA_DOBRADICA em volta do caneco). O resto do desenho fica intacto.
+        double yCanecoNovo = posicao == PosicaoFuracao.CIMA ? RECUO_Y_CANECO : largura - RECUO_Y_CANECO;
         int removidos = 0;
+        java.util.Set<String> existentes = new java.util.HashSet<>();
         Matcher linhas = PADRAO_LINHA_MACHINING_SIMPLES.matcher(bloco);
-        StringBuilder semDobradicas = new StringBuilder();
+        StringBuilder semConflitos = new StringBuilder();
         while (linhas.find()) {
-            if (isFuroDobradica(lerAtributos(linhas.group()))) {
-                linhas.appendReplacement(semDobradicas, "");
+            Map<String, String> a = lerAtributos(linhas.group());
+            if (isNaZonaDaDobradica(a, posicoes, yCanecoNovo)) {
+                linhas.appendReplacement(semConflitos, "");
                 removidos++;
             } else {
-                linhas.appendReplacement(semDobradicas, Matcher.quoteReplacement(linhas.group()));
+                existentes.add(chaveFuro(a.get("Type"), a.get("Face"), a.get("X"), a.get("Y"),
+                        a.get("Diameter"), a.get("Depth")));
+                linhas.appendReplacement(semConflitos, Matcher.quoteReplacement(linhas.group()));
             }
         }
-        linhas.appendTail(semDobradicas);
-        bloco = semDobradicas.toString();
+        linhas.appendTail(semConflitos);
+        bloco = semConflitos.toString();
+        int[] ignorados = {0};
 
         // 2) insere as novas logo depois do <Machines>
         Matcher machines = PADRAO_MACHINES_ABERTO.matcher(bloco);
         if (machines.find()) {
             String recuo = machines.group(1);
-            String novasLinhas = gerarLinhasDobradicas(posicoes, largura, recuo + "  ", quebraLinha);
+            String novasLinhas = gerarLinhasDobradicas(posicoes, largura, posicao, recuo + "  ", quebraLinha, existentes, ignorados);
             String antes = bloco.substring(0, machines.end());
             if (machines.group(2) == null) {
                 antes += quebraLinha; // <Machines> sem quebra de linha logo depois
@@ -190,30 +210,88 @@ public class ScxService {
                 throw new IOException("Peça " + id + ": tag <Machines> não encontrada.");
             }
             String recuo = machinesVazio.group(1);
-            String novasLinhas = gerarLinhasDobradicas(posicoes, largura, recuo + "  ", quebraLinha);
+            String novasLinhas = gerarLinhasDobradicas(posicoes, largura, posicao, recuo + "  ", quebraLinha, existentes, ignorados);
             String substituto = recuo + "<Machines>" + quebraLinha + novasLinhas + recuo + "</Machines>";
             bloco = bloco.substring(0, machinesVazio.start()) + substituto + bloco.substring(machinesVazio.end());
         }
 
-        resumo.add(String.format("Peça %s (%s x %s): removidos %d furos antigos, %d dobradiças em X = %s",
-                id, formatar(comprimento), formatar(largura), removidos, posicoes.size(), juntarPosicoes(posicoes)));
+        resumo.add(String.format("Peça %s (%s x %s): removidos %d furos perto das dobradiças, %d dobradiças (%s) em X = %s",
+                id, formatar(comprimento), formatar(largura), removidos, posicoes.size(), posicao.toString().toLowerCase(), juntarPosicoes(posicoes))
+                + (ignorados[0] > 0 ? " (" + ignorados[0] + " furo(s) já existiam e não foram duplicados)" : ""));
         return bloco;
     }
 
     /** Gera as 3 linhas (caneco + 2 furos de fixação) de cada dobradiça. */
-    private String gerarLinhasDobradicas(List<Double> posicoes, double larguraPeca, String recuo, String quebraLinha) {
-        double yCaneco = larguraPeca - RECUO_Y_CANECO;
-        double yFixacao = larguraPeca - RECUO_Y_FIXACAO;
+    private String gerarLinhasDobradicas(List<Double> posicoes, double larguraPeca, PosicaoFuracao posicao,
+                                         String recuo, String quebraLinha,
+                                         java.util.Set<String> existentes, int[] ignorados) {
+        double yCaneco;
+        double yFixacao;
+        if (posicao == PosicaoFuracao.CIMA) {
+            yCaneco = RECUO_Y_CANECO;
+            yFixacao = RECUO_Y_FIXACAO;
+        } else {
+            yCaneco = larguraPeca - RECUO_Y_CANECO;
+            yFixacao = larguraPeca - RECUO_Y_FIXACAO;
+        }
 
         StringBuilder sb = new StringBuilder();
         for (double x : posicoes) {
-            sb.append(recuo).append(montarLinhaFuro(x, yCaneco, DIAMETRO_CANECO, PROFUNDIDADE_CANECO)).append(quebraLinha);
-            sb.append(recuo).append(montarLinhaFuro(x - AFASTAMENTO_X_FIXACAO, yFixacao,
-                    DIAMETRO_FURO_FIXACAO, PROFUNDIDADE_FURO_FIXACAO)).append(quebraLinha);
-            sb.append(recuo).append(montarLinhaFuro(x + AFASTAMENTO_X_FIXACAO, yFixacao,
-                    DIAMETRO_FURO_FIXACAO, PROFUNDIDADE_FURO_FIXACAO)).append(quebraLinha);
+            adicionarFuro(sb, x, yCaneco, DIAMETRO_CANECO, PROFUNDIDADE_CANECO, recuo, quebraLinha, existentes, ignorados);
+            adicionarFuro(sb, x - AFASTAMENTO_X_FIXACAO, yFixacao, DIAMETRO_FURO_FIXACAO, PROFUNDIDADE_FURO_FIXACAO,
+                    recuo, quebraLinha, existentes, ignorados);
+            adicionarFuro(sb, x + AFASTAMENTO_X_FIXACAO, yFixacao, DIAMETRO_FURO_FIXACAO, PROFUNDIDADE_FURO_FIXACAO,
+                    recuo, quebraLinha, existentes, ignorados);
         }
         return sb.toString();
+    }
+
+    /** Furo vertical na face 5 cujo centro está dentro da zona (ZONA_X x ZONA_Y) de algum caneco novo. */
+    private boolean isNaZonaDaDobradica(Map<String, String> attr, List<Double> posicoesX, double yCaneco) {
+        if (!"2".equals(attr.get("Type")) || !FACE.equals(attr.get("Face"))) {
+            return false;
+        }
+        double x;
+        double y;
+        try {
+            x = Double.parseDouble(attr.get("X").trim().replace(',', '.'));
+            y = Double.parseDouble(attr.get("Y").trim().replace(',', '.'));
+        } catch (RuntimeException e) {
+            return false;
+        }
+        for (double xc : posicoesX) {
+            if (Math.abs(x - xc) <= ZONA_X && Math.abs(y - yCaneco) <= ZONA_Y) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private void adicionarFuro(StringBuilder sb, double x, double y, double diametro, double profundidade,
+                               String recuo, String quebraLinha, java.util.Set<String> existentes, int[] ignorados) {
+        String chave = chaveFuro("2", FACE, formatar(x), formatar(y), formatar(diametro), formatar(profundidade));
+        if (!existentes.add(chave)) {
+            ignorados[0]++;
+            return;
+        }
+        sb.append(recuo).append(montarLinhaFuro(x, y, diametro, profundidade)).append(quebraLinha);
+    }
+
+    /** Identifica um furo pelos valores numéricos (ignora diferença de formatação, ex.: "100" e "100.0"). */
+    private String chaveFuro(String type, String face, String x, String y, String diametro, String profundidade) {
+        return normalizar(type) + "|" + normalizar(face) + "|" + normalizar(x) + "|" + normalizar(y)
+                + "|" + normalizar(diametro) + "|" + normalizar(profundidade);
+    }
+
+    private String normalizar(String valor) {
+        if (valor == null) {
+            return "";
+        }
+        try {
+            return formatar(Double.parseDouble(valor.trim().replace(',', '.')));
+        } catch (NumberFormatException e) {
+            return valor.trim();
+        }
     }
 
     private String montarLinhaFuro(double x, double y, double diametro, double profundidade) {
@@ -319,7 +397,8 @@ public class ScxService {
             destino = pastaBackup.resolve(base + "_" + data + "_" + contador + extensao);
             contador++;
         }
-        Files.copy(arquivo, destino);
+        final Path destinoFinal = destino;
+        comTentativas(arquivo, () -> Files.copy(arquivo, destinoFinal));
         return destino;
     }
 
@@ -333,7 +412,40 @@ public class ScxService {
         } else {
             saida = bytesTexto;
         }
-        Files.write(caminho, saida);
+        final byte[] conteudoFinal = saida;
+        comTentativas(caminho, () -> Files.write(caminho, conteudoFinal));
+    }
+
+    private interface AcaoArquivo {
+        void executar() throws IOException;
+    }
+
+    private static final int TENTATIVAS = 6;
+    private static final long ESPERA_MS = 1000;
+
+    /**
+     * Repete a ação quando o Windows diz que o arquivo está em uso por outro processo
+     * (antivírus, indexação ou o software da máquina segurando o arquivo por alguns segundos).
+     */
+    private void comTentativas(Path caminho, AcaoArquivo acao) throws IOException {
+        for (int i = 1; ; i++) {
+            try {
+                acao.executar();
+                return;
+            } catch (java.nio.file.FileSystemException e) {
+                if (i >= TENTATIVAS) {
+                    throw new IOException("Arquivo bloqueado por outro programa (tentei " + TENTATIVAS
+                            + "x). Feche/descarregue o desenho no software da máquina e tente de novo: "
+                            + caminho.getFileName(), e);
+                }
+                try {
+                    Thread.sleep(ESPERA_MS);
+                } catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
+                    throw new IOException("Operação interrompida.", ie);
+                }
+            }
+        }
     }
 
     private ConteudoArquivo lerConteudo(Path caminho) throws IOException {

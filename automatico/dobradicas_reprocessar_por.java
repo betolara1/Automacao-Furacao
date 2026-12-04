@@ -23,7 +23,7 @@ import org.xml.sax.helpers.DefaultHandler;
 
 /**
  * Roda UMA VEZ em todos os .scx da pasta POR, remove as furações de dobradiça
- * (de cima e de baixo) e recria só na parte de baixo. Depois encerra.
+ * (de cima e de baixo) e recria só na parte de CIMA (Y = 22 / Y = 28 no arquivo). Depois encerra.
  *
  * Serve para corrigir os arquivos que já estavam na pasta antes de alguma mudança na regra.
  * O monitoramento contínuo continua sendo o dobradicas_automaticas_por.java.
@@ -65,7 +65,9 @@ public class dobradicas_reprocessar_por {
     private static final double PROFUNDIDADE_CANECO = 12.0;
     private static final double DIAMETRO_FURO_FIXACAO = 5.1;
     private static final double PROFUNDIDADE_FURO_FIXACAO = 0.25;
+    /** Y do centro do caneco (distância da borda Y = 0 do arquivo). */
     private static final double RECUO_Y_CANECO = 22.0;
+    /** Y dos furos de fixação (6 mm mais para dentro da peça que o caneco). */
     private static final double RECUO_Y_FIXACAO = 28.0;
     private static final double AFASTAMENTO_X_FIXACAO = 24.0;
     private static final String FACE = "5";
@@ -263,8 +265,10 @@ public class dobradicas_reprocessar_por {
     }
 
     private static String gerarLinhasDobradicas(List<Double> posicoes, double larguraPeca, String recuo, String quebra) {
-        double yCaneco = larguraPeca - RECUO_Y_CANECO;
-        double yFixacao = larguraPeca - RECUO_Y_FIXACAO;
+        // Sempre na parte de CIMA da peça como aparece no programa da máquina,
+        // que no arquivo é perto do Y = 0 (o desenho é mostrado espelhado).
+        double yCaneco = RECUO_Y_CANECO;
+        double yFixacao = RECUO_Y_FIXACAO;
 
         StringBuilder sb = new StringBuilder();
         for (double x : posicoes) {
